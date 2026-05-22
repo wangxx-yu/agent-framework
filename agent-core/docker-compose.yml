@@ -1,0 +1,12 @@
+version: "3.8"
+services:
+  agent:
+    build: .
+    env_file: .env
+    volumes:
+      - ./workspace:/workspace
+      - ./skills:/app/skills
+      - ./logs:/app/logs
+    working_dir: /workspace
+    stdin_open: true
+    tty: true

@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+logs/
+workspace/
+benchmark_results.json
+.vscode/
+.idea/
+*.egg-info/
+dist/
+build/

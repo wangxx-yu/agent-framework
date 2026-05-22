@@ -1,0 +1,68 @@
+name: ticket_auto_dispatch
+version: "1.0"
+description: 客户工单自动分派工作流 —— 分类 → 查知识库 → 生成回复 → 记录日志
+
+inputs:
+  ticket_id: ""
+  title: ""
+  content: ""
+  customer_name: "用户"
+
+steps:
+  - id: step_classify
+    type: tool
+    tool: classify_ticket
+    description: "Step 1: 分类工单"
+    params:
+      title: "$title"
+      content: "$content"
+    on_failure: abort
+
+  - id: step_search_kb
+    type: tool
+    tool: search_kb
+    description: "Step 2: 搜索知识库"
+    params:
+      query: "$title"
+      category: "$step_classify.data.category"
+      top_k: 3
+    on_failure: skip
+
+  - id: step_generate_reply
+    type: tool
+    tool: generate_reply
+    description: "Step 3: 生成客户回复"
+    params:
+      category: "$step_classify.data.category"
+      kb_results: "$step_search_kb.data.results"
+      customer_name: "$customer_name"
+    on_failure: abort
+
+  - id: step_log
+    type: tool
+    tool: log_ticket
+    description: "Step 4: 记录处理日志"
+    params:
+      ticket_id: "$ticket_id"
+      category: "$step_classify.data.category"
+      reply: "$step_generate_reply.data.reply"
+      references: "$step_generate_reply.data.references"
+    on_failure: skip
+
+  - id: step_urgent_check
+    type: condition
+    description: "Step 5: 紧急工单附加通知"
+    condition:
+      field: step_classify.data.category
+      op: eq
+      value: urgent
+    then:
+      - id: step_urgent_notify
+        type: tool
+        tool: send_alert
+        description: "发送紧急通知"
+        params:
+          ticket_id: "$ticket_id"
+          level: critical
+          message: "紧急工单需要立即处理"
+    else: []

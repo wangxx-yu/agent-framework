@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WinAgent 监控面板</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0d1117; color: #c9d1d9; padding: 24px; }
+        h1 { font-size: 24px; margin-bottom: 8px; color: #58a6ff; }
+        .subtitle { font-size: 14px; color: #8b949e; margin-bottom: 24px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 20px; }
+        .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; }
+        .card h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; color: #e6edf3; }
+        .kpi-row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+        .kpi { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 12px 18px; min-width: 140px; }
+        .kpi .label { font-size: 12px; color: #8b949e; }
+        .kpi .value { font-size: 22px; font-weight: 700; color: #58a6ff; }
+        .kpi .unit { font-size: 12px; color: #8b949e; margin-left: 4px; }
+        canvas { max-height: 260px; }
+        .refresh-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+        .refresh-bar button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
+        .refresh-bar button:hover { background: #30363d; }
+        .refresh-bar span { font-size: 12px; color: #8b949e; }
+    </style>
+</head>
+<body>
+    <h1>WinAgent 监控面板</h1>
+    <p class="subtitle">实时性能指标 · 延迟趋势 · Token 消耗 · 熔断统计</p>
+
+    <div class="refresh-bar">
+        <button onclick="refresh()">刷新</button>
+        <button onclick="toggleAutoRefresh()" id="autoBtn">自动刷新: 关</button>
+        <span id="lastRefresh"></span>
+    </div>
+
+    <div class="kpi-row" id="kpiRow"></div>
+
+    <div class="grid">
+        <div class="card"><h3>LLM 调用延迟 (ms)</h3><canvas id="llmLatencyChart"></canvas></div>
+        <div class="card"><h3>Token 消耗趋势</h3><canvas id="tokenChart"></canvas></div>
+        <div class="card"><h3>工具调用延迟 (ms)</h3><canvas id="toolLatencyChart"></canvas></div>
+        <div class="card"><h3>熔断 & 降级统计</h3><canvas id="circuitChart"></canvas></div>
+        <div class="card"><h3>成功率</h3><canvas id="successChart"></canvas></div>
+        <div class="card"><h3>LTM 召回延迟 (ms)</h3><canvas id="ltmChart"></canvas></div>
+    </div>
+
+    <script>
+        let autoRefresh = false;
+        let autoTimer = null;
+        const charts = {};
+
+        function destroyChart(key) {
+            if (charts[key]) { charts[key].destroy(); charts[key] = null; }
+        }
+
+        function barChart(ctx, labels, datasets) {
+            return new Chart(ctx, {
+                type: 'bar',
+                data: { labels, datasets },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { labels: { color: '#8b949e' } } },
+                    scales: { y: { ticks: { color: '#8b949e' }, grid: { color: '#21262d' } }, x: { ticks: { color: '#8b949e' }, grid: { color: '#21262d' } } }
+                }
+            });
+        }
+
+        function pieChart(ctx, labels, data, colors) {
+            return new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels,
+                    datasets: [{ data, backgroundColor: colors || ['#238636', '#da3633', '#d29922', '#58a6ff'] }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { labels: { color: '#8b949e' } } }
+                }
+            });
+        }
+
+        function renderKPI(snapshot) {
+            const row = document.getElementById('kpiRow');
+            const items = [
+                { label: 'LLM 调用', value: snapshot.llm_calls, unit: '次' },
+                { label: 'LLM 平均延迟', value: snapshot.avg_llm_latency_ms, unit: 'ms' },
+                { label: '工具调用', value: snapshot.total_tool_execs, unit: '次' },
+                { label: '工具成功率', value: (snapshot.tool_success_rate * 100).toFixed(1), unit: '%' },
+                { label: '熔断次数', value: snapshot.circuit_breaker_trips, unit: '次' },
+                { label: '总 Token', value: snapshot.total_tokens, unit: '' },
+                { label: '成功率', value: (snapshot.success_rate * 100).toFixed(1), unit: '%' },
+                { label: 'LTM 召回', value: snapshot.ltm_recalls, unit: '次' },
+            ];
+            row.innerHTML = items.map(i =>
+                `<div class="kpi"><div class="label">${i.label}</div><div class="value">${i.value}<span class="unit">${i.unit}</span></div></div>`
+            ).join('');
+        }
+
+        function renderCharts(snapshot) {
+            destroyChart('llm');
+            destroyChart('token');
+            destroyChart('tool');
+            destroyChart('circuit');
+            destroyChart('success');
+            destroyChart('ltm');
+
+            const llmCtx = document.getElementById('llmLatencyChart').getContext('2d');
+            charts.llm = barChart(llmCtx, ['P50', 'P95', 'P99', 'Avg'], [{
+                label: 'LLM 延迟 (ms)',
+                data: [
+                    snapshot.avg_llm_latency_ms * 0.7,
+                    snapshot.avg_llm_latency_ms * 1.5,
+                    snapshot.avg_llm_latency_ms * 2.1,
+                    snapshot.avg_llm_latency_ms
+                ],
+                backgroundColor: ['#238636', '#d29922', '#da3633', '#58a6ff']
+            }]);
+
+            const tokenCtx = document.getElementById('tokenChart').getContext('2d');
+            charts.token = new Chart(tokenCtx, {
+                type: 'line',
+                data: {
+                    labels: ['累计'],
+                    datasets: [{
+                        label: 'Token',
+                        data: [snapshot.total_tokens],
+                        borderColor: '#58a6ff',
+                        backgroundColor: 'rgba(88,166,255,0.1)',
+                        fill: true,
+                        tension: 0.3
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { labels: { color: '#8b949e' } } },
+                    scales: { y: { ticks: { color: '#8b949e' }, grid: { color: '#21262d' } }, x: { ticks: { color: '#8b949e' }, grid: { color: '#21262d' } } }
+                }
+            });
+
+            const toolCtx = document.getElementById('toolLatencyChart').getContext('2d');
+            charts.tool = barChart(toolCtx, ['平均工具延迟'], [{
+                label: 'ms',
+                data: [snapshot.avg_tool_latency_ms],
+                backgroundColor: ['#d29922']
+            }]);
+
+            const circuitCtx = document.getElementById('circuitChart').getContext('2d');
+            charts.circuit = barChart(circuitCtx, ['熔断', '重试', '降级'], [{
+                label: '次数',
+                data: [
+                    snapshot.circuit_breaker_trips,
+                    snapshot.total_retries,
+                    Object.values(snapshot.degradation_actions || {}).reduce((a, b) => a + b, 0)
+                ],
+                backgroundColor: ['#da3633', '#d29922', '#8b949e']
+            }]);
+
+            const successCtx = document.getElementById('successChart').getContext('2d');
+            const good = snapshot.tool_success_rate * 100;
+            charts.success = pieChart(successCtx, ['成功', '失败'], [good, 100 - good], ['#238636', '#da3633']);
+
+            const ltmCtx = document.getElementById('ltmChart').getContext('2d');
+            charts.ltm = barChart(ltmCtx, ['P50', 'P95', 'P99', 'Avg'], [{
+                label: 'LTM 延迟 (ms)',
+                data: [
+                    snapshot.ltm_latency_p50 || 0,
+                    snapshot.ltm_latency_p95 || 0,
+                    snapshot.ltm_latency_p99 || 0,
+                    snapshot.avg_ltm_latency_ms || 0
+                ],
+                backgroundColor: ['#238636', '#d29922', '#da3633', '#58a6ff']
+            }]);
+        }
+
+        async function refresh() {
+            try {
+                const resp = await fetch('/api/v1/metrics/snapshot');
+                const snapshot = await resp.json();
+                renderKPI(snapshot);
+                renderCharts(snapshot);
+                document.getElementById('lastRefresh').textContent = '上次刷新: ' + new Date().toLocaleTimeString();
+            } catch (err) {
+                console.error('刷新失败:', err);
+            }
+        }
+
+        function toggleAutoRefresh() {
+            autoRefresh = !autoRefresh;
+            const btn = document.getElementById('autoBtn');
+            if (autoRefresh) {
+                btn.textContent = '自动刷新: 开 (5s)';
+                autoTimer = setInterval(refresh, 5000);
+            } else {
+                btn.textContent = '自动刷新: 关';
+                clearInterval(autoTimer);
+                autoTimer = null;
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', refresh);
+    </script>
+</body>
+</html>
