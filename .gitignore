@@ -62,6 +62,7 @@ dmypy.json.lock
 
 # Jupyter
 .ipynb_checkpoints/
+.firecrawl/
 
 # IDE / editor
 .vscode/

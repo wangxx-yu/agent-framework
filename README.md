@@ -42,7 +42,14 @@ pip install -e ".[dev]"
 
 ### 3. Configure environment variables
 
-Create `agent-core\.env`:
+Copy the example file and fill in your own API key:
+
+```powershell
+cd agent-core
+copy .env.example .env
+```
+
+Then edit `agent-core\.env`:
 
 ```env
 LLM_BASE_URL=https://api.deepseek.com/v1
